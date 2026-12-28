@@ -1,0 +1,334 @@
+rules_version = '2';
+
+// ===============================================================
+// Deekshan Cement Works — Cloud Firestore Security Rules
+// ===============================================================
+//
+// Assumed Data Model
+// ---------------------------------------------------------------
+//
+// Collection: config
+// Document ID: docId (e.g., "business", "email")
+// Fields (config/business):
+//   - businessName: string (optional, <= 120 chars)
+//   - tamilName: string (optional, <= 120 chars)
+//   - whatsappNumber: string (optional, <= 20 chars)
+//   - phoneDisplay: string (optional, <= 40 chars)
+//   - whatsappDisplay: string (optional, <= 40 chars)
+//   - businessEmail: string (optional, <= 254 chars)
+//   - shortLocation: string (optional, <= 200 chars)
+//   - fullLocation: string (optional, <= 400 chars)
+//   - hours: string (optional, <= 120 chars)
+//   - updatedAt: timestamp | ISO date string (optional)
+// Fields (config/email):
+//   - formspreeEndpoint: string (optional, <= 300 chars)
+//   - updatedAt: timestamp | ISO date string (optional)
+// Access: Public read; Admin-only write.
+//
+// Collection: products
+// Document ID: productId (e.g., "compound-pillar", "aac-block")
+// Fields:
+//   - id: string (optional, <= 100 chars, matches productId if present)
+//   - code: string (required, 1..40 chars) - e.g. "DCW-01"
+//   - category: string (required, 1..60 chars) - e.g. "boundary", "masonry", "aggregates"
+//   - categoryLabel: string (optional, <= 80 chars)
+//   - name: string (required, 1..120 chars)
+//   - tamil: string (optional, <= 120 chars)
+//   - description: string (optional, <= 2000 chars)
+//   - unit: string (optional, <= 100 chars)
+//   - price: string (optional, <= 80 chars)
+//   - art: string (optional, <= 15000 chars) - inline SVG fallback markup
+//   - createdAt: timestamp | ISO date string (optional)
+//   - updatedAt: timestamp | ISO date string (optional)
+// Access: Public read; Admin-only write.
+//
+// Collection: images
+// Document ID: imageId (e.g., productId or "__hero_image__")
+// Fields:
+//   - dataUrl: string (required, 1..900000 bytes, starts with "data:image/")
+//   - updatedAt: timestamp | ISO date string (optional)
+// Access: Public read; Admin-only write.
+//
+// Collection: users
+// Document ID: uid (Firebase Auth UID)
+// Fields:
+//   - uid: string (optional, immutable, must equal document uid if present)
+//   - id: string (optional, immutable, must equal document uid if present)
+//   - name: string (required, 1..120 chars)
+//   - email: string (required, immutable for non-admin, valid email <= 254 chars)
+//   - phone: string (optional, <= 30 chars)
+//   - role: string (optional, must be "user" on non-admin create, immutable for non-admin)
+//   - createdAt: timestamp | ISO date string (optional, immutable for non-admin)
+//   - updatedAt: timestamp | ISO date string (optional)
+// Access: Owner or Admin read; Owner or Admin create/update (validated); Admin-only delete.
+//
+// Collection: quotations
+// Document ID: quoteId (e.g., auto-ID or "QT-123456")
+// Fields:
+//   - id: string (optional, <= 60 chars)
+//   - userId: string (optional, null allowed; if set by non-admin, must match request.auth.uid)
+//   - name: string (required, 1..120 chars)
+//   - email: string (required, valid email <= 254 chars)
+//   - phone: string (optional, <= 30 chars)
+//   - location: string (optional, <= 300 chars)
+//   - notes: string (optional, <= 2000 chars)
+//   - items: list of strings (optional, <= 50 items)
+//   - status: string (required; "New" on create; enum on update)
+//   - quotedTotal: string (optional, empty/absent on non-admin create, <= 200 chars)
+//   - adminReply: string (optional, empty/absent on non-admin create, <= 2000 chars)
+//   - createdAt: timestamp | ISO date string (required, immutable on update)
+//   - updatedAt: timestamp | ISO date string (optional)
+// Access: Public create (guest or authenticated, validated);
+//         Admin read/update/delete;
+//         Authenticated user read where email matches token email OR userId matches auth.uid.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Admin identity check.
+    // NOTE: `request.auth.token.email_verified == true` is intentionally omitted
+    // because the admin account was created directly in Firebase Console ->
+    // Authentication -> Users (where email_verified defaults to false).
+    // HARDENING RECOMMENDATION: Verify the admin email address and append
+    // `&& request.auth.token.email_verified == true` before broad production launch.
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.email == 'ajaisankar362@gmail.com';
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidOptionalBoundedString(data, field, maxLen) {
+      return !(field in data) || isBoundedString(data[field], maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() <= 254
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validates ISO 8601 date string format (format check only).
+    // Prefer Firestore `timestamp` type for logical date integrity.
+    function isValidDateString(dateStr) {
+      return dateStr is string
+        && dateStr.size() <= 40
+        && dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+
+    function isValidTimestampOrDate(val) {
+      return val is timestamp || isValidDateString(val);
+    }
+
+    function isValidOptionalTimestampOrDate(data, field) {
+      return !(field in data) || isValidTimestampOrDate(data[field]);
+    }
+
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list && listVal.size() <= maxItems;
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidConfig(docId, data) {
+      return (
+        (docId == 'business'
+          && hasOnlyAllowedFields(data, [
+            'businessName', 'tamilName', 'whatsappNumber', 'phoneDisplay',
+            'whatsappDisplay', 'businessEmail', 'shortLocation', 'fullLocation',
+            'hours', 'formspreeEndpoint', 'updatedAt'
+          ])
+          && isValidOptionalBoundedString(data, 'businessName', 120)
+          && isValidOptionalBoundedString(data, 'tamilName', 120)
+          && isValidOptionalBoundedString(data, 'whatsappNumber', 20)
+          && isValidOptionalBoundedString(data, 'phoneDisplay', 40)
+          && isValidOptionalBoundedString(data, 'whatsappDisplay', 40)
+          && isValidOptionalBoundedString(data, 'businessEmail', 254)
+          && isValidOptionalBoundedString(data, 'shortLocation', 200)
+          && isValidOptionalBoundedString(data, 'fullLocation', 400)
+          && isValidOptionalBoundedString(data, 'hours', 120)
+          && isValidOptionalBoundedString(data, 'formspreeEndpoint', 300)
+          && isValidOptionalTimestampOrDate(data, 'updatedAt'))
+        || (docId == 'email'
+          && hasOnlyAllowedFields(data, ['formspreeEndpoint', 'updatedAt'])
+          && isValidOptionalBoundedString(data, 'formspreeEndpoint', 300)
+          && isValidOptionalTimestampOrDate(data, 'updatedAt'))
+        || (docId != 'business' && docId != 'email'
+          && data.keys().size() <= 30)
+      );
+    }
+
+    function isValidProduct(productId, data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'code', 'category', 'categoryLabel', 'name', 'tamil',
+          'description', 'unit', 'price', 'art', 'createdAt', 'updatedAt'
+        ])
+        && hasRequiredFields(data, ['name', 'category', 'code'])
+        && isNonEmptyString(data.name, 120)
+        && isNonEmptyString(data.category, 60)
+        && isNonEmptyString(data.code, 40)
+        && (!( 'id' in data ) || (isNonEmptyString(data.id, 100) && data.id == productId))
+        && isValidOptionalBoundedString(data, 'categoryLabel', 80)
+        && isValidOptionalBoundedString(data, 'tamil', 120)
+        && isValidOptionalBoundedString(data, 'description', 2000)
+        && isValidOptionalBoundedString(data, 'unit', 100)
+        && isValidOptionalBoundedString(data, 'price', 80)
+        && isValidOptionalBoundedString(data, 'art', 15000)
+        && isValidOptionalTimestampOrDate(data, 'createdAt')
+        && isValidOptionalTimestampOrDate(data, 'updatedAt');
+    }
+
+    function isValidImage(data) {
+      return hasOnlyAllowedFields(data, ['dataUrl', 'updatedAt'])
+        && hasRequiredFields(data, ['dataUrl'])
+        && data.dataUrl is string
+        && data.dataUrl.size() > 0
+        && data.dataUrl.size() <= 900000
+        && data.dataUrl.matches("^data:image/[a-zA-Z0-9.+-]+;base64,.*")
+        && isValidOptionalTimestampOrDate(data, 'updatedAt');
+    }
+
+    function isValidUser(uid, data) {
+      return hasOnlyAllowedFields(data, [
+          'uid', 'id', 'name', 'email', 'phone', 'role', 'createdAt', 'updatedAt'
+        ])
+        && hasRequiredFields(data, ['name', 'email'])
+        && isNonEmptyString(data.name, 120)
+        && isValidEmail(data.email)
+        && (!( 'uid' in data ) || (data.uid is string && data.uid == uid))
+        && (!( 'id' in data ) || (data.id is string && data.id == uid))
+        && isValidOptionalBoundedString(data, 'phone', 30)
+        && (!( 'role' in data ) || data.role in ['user', 'admin'])
+        && isValidOptionalTimestampOrDate(data, 'createdAt')
+        && isValidOptionalTimestampOrDate(data, 'updatedAt');
+    }
+
+    function isValidQuotationFields(data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'userId', 'name', 'email', 'phone', 'location',
+          'notes', 'items', 'status', 'quotedTotal', 'adminReply',
+          'createdAt', 'updatedAt'
+        ])
+        && hasRequiredFields(data, ['name', 'email', 'status', 'createdAt'])
+        && isNonEmptyString(data.name, 120)
+        && isValidEmail(data.email)
+        && isValidTimestampOrDate(data.createdAt)
+        && isValidOptionalBoundedString(data, 'id', 60)
+        && (!( 'userId' in data ) || data.userId == null || isNonEmptyString(data.userId, 128))
+        && isValidOptionalBoundedString(data, 'phone', 30)
+        && isValidOptionalBoundedString(data, 'location', 300)
+        && isValidOptionalBoundedString(data, 'notes', 2000)
+        && (!( 'items' in data ) || isValidStringList(data.items, 50))
+        && isValidOptionalBoundedString(data, 'quotedTotal', 200)
+        && isValidOptionalBoundedString(data, 'adminReply', 2000)
+        && isValidOptionalTimestampOrDate(data, 'updatedAt');
+    }
+
+    function isValidQuotationCreate(data) {
+      return isValidQuotationFields(data)
+        && data.status == 'New'
+        && (isAdmin() || (
+          (!( 'quotedTotal' in data ) || data.quotedTotal == '')
+          && (!( 'adminReply' in data ) || data.adminReply == '')
+          && (!( 'userId' in data )
+              || data.userId == null
+              || (isAuthenticated() && data.userId == request.auth.uid))
+        ));
+    }
+
+    function isValidQuotationUpdate(data) {
+      return isValidQuotationFields(data)
+        && data.status in ['New', 'Reviewed', 'Sent', 'Completed']
+        && areImmutableFieldsUnchanged(['createdAt']);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Public business & storefront configuration; Admin-only writes
+    match /config/{docId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidConfig(docId, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Public product catalog; Admin-only writes with required field validation
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidProduct(productId, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Public product/hero images stored as base64 data URLs (< 900 KB for Firestore limit safety)
+    match /images/{imageId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidImage(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // User profiles (contains PII — owner or admin read only; no self-role escalation)
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isValidUser(uid, request.resource.data)
+        && (isAdmin()
+            || (isOwner(uid)
+                && (!( 'role' in request.resource.data ) || request.resource.data.role == 'user')));
+      allow update: if isValidUser(uid, request.resource.data)
+        && (isAdmin()
+            || (isOwner(uid)
+                && areImmutableFieldsUnchanged(['uid', 'id', 'email', 'role', 'createdAt'])));
+      allow delete: if isAdmin();
+    }
+
+    // Customer quotation requests (guest or authenticated create; owner/admin read; admin manage)
+    match /quotations/{quoteId} {
+      allow create: if isValidQuotationCreate(request.resource.data);
+      allow read: if isAdmin()
+        || (isAuthenticated()
+            && (( 'email' in request.auth.token && resource.data.email == request.auth.token.email )
+                || ( 'userId' in resource.data && resource.data.userId == request.auth.uid )));
+      allow update: if isAdmin() && isValidQuotationUpdate(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

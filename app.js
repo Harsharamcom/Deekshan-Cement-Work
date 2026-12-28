@@ -1,14 +1,14 @@
 /**
- * Deekshan Cement Works — Storefront, Auth, User Portal & Admin Dashboard
+ * Deekshan Cement Works — Storefront, Firebase Auth, User Portal & Admin Dashboard
  */
 
 const HERO_IMAGE_KEY = "__hero_image__";
 
 const state = {
-  config: DCWStore.getConfig(),
-  products: DCWStore.getProducts(),
+  config: DCWStore.getCachedConfig(),
+  products: DCWStore.getCachedProducts(),
   images: {},
-  session: DCWStore.getSession(),
+  session: null,
   selectedIds: new Set(),
   currentFilter: "all",
   pendingFormImage: null,
@@ -38,7 +38,6 @@ function formatDate(iso) {
 }
 
 function applyBusinessConfig() {
-  state.config = DCWStore.getConfig();
   document.title = `${state.config.businessName} — Precast Posts, Bricks, AAC Blocks, Sand & Jalli`;
 
   document.querySelectorAll("[data-bind]").forEach((el) => {
@@ -199,7 +198,6 @@ function syncSelectionUI() {
 }
 
 function updateAuthUI() {
-  state.session = DCWStore.getSession();
   const s = state.session;
 
   const loginBtn = document.getElementById("auth-open-btn");
@@ -241,7 +239,6 @@ function updateAuthUI() {
     if (mobileAdminBtn) mobileAdminBtn.hidden = true;
     if (mobilePortalBtn) mobilePortalBtn.hidden = false;
 
-    // Auto-fill quote form for logged-in user
     const qName = document.getElementById("q-name");
     const qEmail = document.getElementById("q-email");
     const qPhone = document.getElementById("q-phone");
@@ -273,40 +270,40 @@ function switchAuthTab(tabName) {
   });
 }
 
-function openPortalModal() {
+async function openPortalModal() {
   const modal = document.getElementById("portal-modal");
   if (!modal || !state.session || state.session.role !== "user") return;
   const info = document.getElementById("portal-user-info");
   if (info) info.textContent = `${state.session.name} · ${state.session.email}`;
 
-  const quotes = DCWStore.getQuotations().filter(
-    (q) => (q.email || "").toLowerCase() === state.session.email.toLowerCase()
-  );
   const container = document.getElementById("portal-quotes-list");
-  if (container) {
-    if (quotes.length === 0) {
-      container.innerHTML = `<p class="muted-text">No quotations submitted yet. Use the Quick Quotation Request form to send one.</p>`;
-    } else {
-      container.innerHTML = quotes
-        .map(
-          (q) => `
-            <article class="quote-card">
-              <div class="quote-card-head">
-                <strong class="mono">${escapeHtml(q.id)} · ${formatDate(q.createdAt)}</strong>
-                <span class="status-badge ${q.status === "Sent" ? "is-sent" : ""}">${escapeHtml(q.status)}</span>
-              </div>
-              <p class="quote-items-text"><strong>Materials:</strong> ${escapeHtml((q.items || []).join(", ") || "General enquiry")}</p>
-              ${q.location ? `<p class="quote-items-text"><strong>Site:</strong> ${escapeHtml(q.location)}</p>` : ""}
-              ${q.notes ? `<p class="quote-items-text"><strong>Notes:</strong> ${escapeHtml(q.notes)}</p>` : ""}
-              ${q.quotedTotal ? `<p class="quote-items-text"><strong>Quoted Total:</strong> ${escapeHtml(q.quotedTotal)}</p>` : ""}
-              ${q.adminReply ? `<p class="quote-items-text"><strong>Yard Reply:</strong> ${escapeHtml(q.adminReply)}</p>` : ""}
-            </article>
-          `
-        )
-        .join("");
-    }
-  }
+  if (container) container.innerHTML = `<p class="muted-text">Loading your quotations...</p>`;
   modal.hidden = false;
+
+  const quotes = await DCWStore.fetchUserQuotations(state.session.email);
+  if (!container) return;
+
+  if (quotes.length === 0) {
+    container.innerHTML = `<p class="muted-text">No quotations submitted yet. Use the Quick Quotation Request form to send one.</p>`;
+  } else {
+    container.innerHTML = quotes
+      .map(
+        (q) => `
+          <article class="quote-card">
+            <div class="quote-card-head">
+              <strong class="mono">${escapeHtml(q.id)} · ${formatDate(q.createdAt)}</strong>
+              <span class="status-badge ${q.status === "Sent" ? "is-sent" : ""}">${escapeHtml(q.status)}</span>
+            </div>
+            <p class="quote-items-text"><strong>Materials:</strong> ${escapeHtml((q.items || []).join(", ") || "General enquiry")}</p>
+            ${q.location ? `<p class="quote-items-text"><strong>Site:</strong> ${escapeHtml(q.location)}</p>` : ""}
+            ${q.notes ? `<p class="quote-items-text"><strong>Notes:</strong> ${escapeHtml(q.notes)}</p>` : ""}
+            ${q.quotedTotal ? `<p class="quote-items-text"><strong>Quoted Total:</strong> ${escapeHtml(q.quotedTotal)}</p>` : ""}
+            ${q.adminReply ? `<p class="quote-items-text"><strong>Yard Reply:</strong> ${escapeHtml(q.adminReply)}</p>` : ""}
+          </article>
+        `
+      )
+      .join("");
+  }
 }
 
 function closePortalModal() {
@@ -315,7 +312,7 @@ function closePortalModal() {
 }
 
 /* Admin Dashboard */
-function openAdminDashboard() {
+async function openAdminDashboard() {
   if (!state.session || state.session.role !== "admin") {
     openAuthModal("user-login");
     return;
@@ -323,9 +320,9 @@ function openAdminDashboard() {
   document.body.classList.add("is-admin-view");
   const ws = document.getElementById("admin-workspace");
   if (ws) ws.hidden = false;
-  refreshAdminData();
   switchAdminTab("overview");
   window.scrollTo({ top: 0, behavior: "instant" });
+  await refreshAdminData();
 }
 
 function closeAdminDashboard() {
@@ -355,12 +352,20 @@ function switchAdminTab(tab) {
   if (tEl) tEl.textContent = title;
 }
 
-function refreshAdminData() {
-  state.products = DCWStore.getProducts();
-  const quotes = DCWStore.getQuotations();
-  const users = DCWStore.getUsers();
-  const imgCount = state.products.filter((p) => Boolean(state.images[p.id])).length;
+async function refreshAdminData() {
+  const [products, images, quotes, users, cfg] = await Promise.all([
+    DCWStore.fetchProducts(),
+    DCWImageStore.getAll(),
+    DCWStore.fetchAllQuotations(),
+    DCWStore.fetchUsers(),
+    DCWStore.fetchConfig(),
+  ]);
 
+  state.products = products;
+  state.images = images;
+  state.config = cfg;
+
+  const imgCount = state.products.filter((p) => Boolean(state.images[p.id])).length;
   const setText = (id, val) => {
     const el = document.getElementById(id);
     if (el) el.textContent = String(val);
@@ -524,9 +529,7 @@ function renderAdminUsersTable(users) {
 }
 
 function populateSettingsForms() {
-  const cfg = DCWStore.getConfig();
-  const emailCfg = DCWStore.getEmailSettings();
-
+  const cfg = state.config;
   const setVal = (id, v) => {
     const el = document.getElementById(id);
     if (el) el.value = v || "";
@@ -540,7 +543,7 @@ function populateSettingsForms() {
   setVal("s-short-loc", cfg.shortLocation);
   setVal("s-full-loc", cfg.fullLocation);
   setVal("s-hours", cfg.hours);
-  setVal("s-formspree", emailCfg.formspreeEndpoint);
+  setVal("s-formspree", cfg.formspreeEndpoint);
 }
 
 /* Enquiry Helpers */
@@ -550,7 +553,6 @@ function collectQuotePayload() {
   const phone = (document.getElementById("q-phone")?.value || "").trim();
   const location = (document.getElementById("q-location")?.value || "").trim();
   const notes = (document.getElementById("q-notes")?.value || "").trim();
-
   const chosen = state.products.filter((p) => state.selectedIds.has(p.id));
   const items = chosen.map((p) => `${p.name} (${p.tamil || p.code})`);
   return { name, email, phone, location, notes, items };
@@ -573,7 +575,7 @@ function composeEnquiryMessage(payload) {
 }
 
 async function sendViaFormspreeIfConfigured(subject, data) {
-  const endpoint = (DCWStore.getEmailSettings().formspreeEndpoint || "").trim();
+  const endpoint = (state.config.formspreeEndpoint || "").trim();
   if (!endpoint) return { used: false };
   try {
     const res = await fetch(endpoint, {
@@ -613,7 +615,6 @@ function fallbackCopy(text) {
 
 /* Events */
 function setupEvents() {
-  // Storefront filter tabs
   document.querySelectorAll(".filter-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".filter-btn").forEach((b) => {
@@ -626,7 +627,6 @@ function setupEvents() {
     });
   });
 
-  // Storefront product card clicks
   document.getElementById("product-grid")?.addEventListener("click", (e) => {
     const toggleBtn = e.target.closest("[data-toggle-id]");
     if (toggleBtn) {
@@ -647,7 +647,6 @@ function setupEvents() {
     }
   });
 
-  // Quote checklist change
   document.getElementById("item-checklist")?.addEventListener("change", (e) => {
     const input = e.target;
     if (!(input instanceof HTMLInputElement)) return;
@@ -656,7 +655,6 @@ function setupEvents() {
     syncSelectionUI();
   });
 
-  // Quote submit via Email
   const quoteForm = document.getElementById("quote-form");
   const statusEl = document.getElementById("form-status");
   quoteForm?.addEventListener("submit", async (e) => {
@@ -666,32 +664,33 @@ function setupEvents() {
       if (statusEl) statusEl.textContent = "Please enter your name and email address.";
       return;
     }
-
-    const savedQuote = DCWStore.addQuotation(payload);
-    const subject = `Quotation Request ${savedQuote.id} — ${state.config.businessName}`;
-    const body = composeEnquiryMessage(payload);
-
-    const fsResult = await sendViaFormspreeIfConfigured(subject, {
-      quoteId: savedQuote.id,
-      ...payload,
-      message: body,
-    });
-
-    if (fsResult.used && fsResult.ok) {
-      if (statusEl) statusEl.textContent = `Quotation ${savedQuote.id} saved & emailed automatically!`;
-      return;
+    if (statusEl) statusEl.textContent = "Sending quotation request...";
+    try {
+      const savedQuote = await DCWStore.addQuotation(payload);
+      const subject = `Quotation Request ${savedQuote.id} — ${state.config.businessName}`;
+      const body = composeEnquiryMessage(payload);
+      const fsResult = await sendViaFormspreeIfConfigured(subject, { quoteId: savedQuote.id, ...payload, message: body });
+      if (fsResult.used && fsResult.ok) {
+        if (statusEl) statusEl.textContent = `Quotation ${savedQuote.id} saved & emailed automatically!`;
+        return;
+      }
+      if (statusEl) statusEl.textContent = `Quotation ${savedQuote.id} saved! Opening your email app...`;
+      window.location.href = buildMailtoUrl(state.config.businessEmail, subject, body);
+    } catch {
+      if (statusEl) statusEl.textContent = "Could not save quotation online. Check Firestore rules / connection.";
     }
-
-    if (statusEl) {
-      statusEl.textContent = `Quotation ${savedQuote.id} saved! Opening your email app to send to ${state.config.businessEmail}...`;
-    }
-    window.location.href = buildMailtoUrl(state.config.businessEmail, subject, body);
   });
 
-  // Send via WhatsApp
-  document.getElementById("send-wa-btn")?.addEventListener("click", () => {
+  document.getElementById("send-wa-btn")?.addEventListener("click", async () => {
     const payload = collectQuotePayload();
-    const savedQuote = payload.name || payload.email ? DCWStore.addQuotation(payload) : null;
+    let savedQuote = null;
+    if (payload.name && payload.email) {
+      try {
+        savedQuote = await DCWStore.addQuotation(payload);
+      } catch {
+        // still allow WhatsApp send
+      }
+    }
     const msg = composeEnquiryMessage(payload);
     const waUrl = buildWhatsAppUrl(msg);
     if (waUrl) {
@@ -699,7 +698,7 @@ function setupEvents() {
       if (statusEl) statusEl.textContent = savedQuote ? `Saved ${savedQuote.id} and opened WhatsApp.` : "Opening WhatsApp...";
     } else {
       copyToClipboard(msg);
-      if (statusEl) statusEl.textContent = "Message copied! Add your WhatsApp number in Admin → Settings to open WhatsApp directly.";
+      if (statusEl) statusEl.textContent = "Message copied! Add your WhatsApp number in Dashboard → Settings.";
     }
   });
 
@@ -723,7 +722,7 @@ function setupEvents() {
     });
   });
 
-  // Header & modal auth triggers
+  // Modals & header auth triggers
   document.getElementById("auth-open-btn")?.addEventListener("click", () => openAuthModal("user-login"));
   document.getElementById("mobile-auth-btn")?.addEventListener("click", () => openAuthModal("user-login"));
   document.getElementById("auth-close-btn")?.addEventListener("click", closeAuthModal);
@@ -743,18 +742,15 @@ function setupEvents() {
   document.getElementById("admin-back-store-btn")?.addEventListener("click", () => {
     closeAdminDashboard();
     applyBusinessConfig();
+    renderHeroImage();
     updateCatalogCounts();
     renderProducts(state.currentFilter);
     renderChecklist();
   });
 
   const handleLogout = async () => {
-    try {
-      await fetch("/api/auth/logout", { method: "POST" });
-    } catch {
-      // ignore if opened via file://
-    }
-    DCWStore.logout();
+    await DCWStore.logout();
+    state.session = null;
     updateAuthUI();
     closePortalModal();
     closeAdminDashboard();
@@ -763,66 +759,51 @@ function setupEvents() {
   document.getElementById("mobile-logout-btn")?.addEventListener("click", handleLogout);
   document.getElementById("admin-logout-btn")?.addEventListener("click", handleLogout);
 
-  // Auth tabs
   document.querySelectorAll(".auth-tab").forEach((tab) => {
     tab.addEventListener("click", () => switchAuthTab(tab.getAttribute("data-auth-tab")));
   });
 
-  // Unified Login (checks server .env admin credentials first, then registered customer accounts)
+  // Unified Firebase Login (works identically for Admin and Customers)
   document.getElementById("user-login-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const email = document.getElementById("ul-email").value.trim();
     const password = document.getElementById("ul-password").value;
     const st = document.getElementById("ul-status");
-    if (st) st.textContent = "";
+    if (st) st.textContent = "Signing in...";
 
-    // 1. Check server-side .env Admin login (only works when running via node server.js)
-    try {
-      const resp = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.ok && data.role === "admin") {
-          DCWStore.setAdminSession(data.email);
-          closeAuthModal();
-          updateAuthUI();
-          openAdminDashboard();
-          return;
-        }
-      }
-    } catch {
-      // Server not running (e.g. file://) — fall through to normal user login
-    }
-
-    // 2. Otherwise check customer account
-    const res = DCWStore.loginUser(email, password);
+    const res = await DCWStore.login(email, password);
     if (!res.ok) {
       if (st) st.textContent = res.error;
       return;
     }
+    if (st) st.textContent = "";
+    state.session = res.session;
     closeAuthModal();
     updateAuthUI();
-    openPortalModal();
+    if (res.role === "admin") {
+      openAdminDashboard();
+    } else {
+      openPortalModal();
+    }
   });
 
-  // User register
-  document.getElementById("user-register-form")?.addEventListener("submit", (e) => {
+  // User Register
+  document.getElementById("user-register-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const res = DCWStore.registerUser({
+    const st = document.getElementById("ur-status");
+    if (st) st.textContent = "Creating account...";
+    const res = await DCWStore.registerUser({
       name: document.getElementById("ur-name").value,
       email: document.getElementById("ur-email").value,
       phone: document.getElementById("ur-phone").value,
       password: document.getElementById("ur-password").value,
     });
-    const st = document.getElementById("ur-status");
     if (!res.ok) {
       if (st) st.textContent = res.error;
       return;
     }
     if (st) st.textContent = "";
+    state.session = res.session;
     closeAuthModal();
     updateAuthUI();
     openPortalModal();
@@ -831,40 +812,45 @@ function setupEvents() {
   // Admin nav
   document.querySelectorAll(".admin-nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      refreshAdminData();
       switchAdminTab(btn.getAttribute("data-admin-tab"));
+      refreshAdminData();
     });
   });
   document.querySelectorAll("[data-jump-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      refreshAdminData();
       switchAdminTab(btn.getAttribute("data-jump-tab"));
+      refreshAdminData();
     });
   });
 
-  // Hero image upload / reset in Admin Dashboard
+  // Hero image upload / reset
   document.getElementById("hero-image-input")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const status = document.getElementById("hero-admin-status");
+    if (status) status.textContent = "Uploading hero photo to cloud...";
     try {
-      const dataUrl = await DCWImageStore.compressFile(file, 1280, 0.82);
+      const dataUrl = await DCWImageStore.compressFile(file, 1080, 0.74);
       await DCWImageStore.save(HERO_IMAGE_KEY, dataUrl);
       state.images[HERO_IMAGE_KEY] = dataUrl;
       renderHeroImage();
-      if (status) status.textContent = "Hero image updated on the homepage!";
+      if (status) status.textContent = "Hero photo saved live for all visitors!";
     } catch {
-      if (status) status.textContent = "Could not upload hero image.";
+      if (status) status.textContent = "Upload failed. Check Firestore rules & image size.";
     }
     e.target.value = "";
   });
 
   document.getElementById("hero-image-remove-btn")?.addEventListener("click", async () => {
-    await DCWImageStore.remove(HERO_IMAGE_KEY);
-    delete state.images[HERO_IMAGE_KEY];
-    renderHeroImage();
     const status = document.getElementById("hero-admin-status");
-    if (status) status.textContent = "Reverted to default architectural diagram.";
+    try {
+      await DCWImageStore.remove(HERO_IMAGE_KEY);
+      delete state.images[HERO_IMAGE_KEY];
+      renderHeroImage();
+      if (status) status.textContent = "Reverted to default architectural diagram.";
+    } catch {
+      if (status) status.textContent = "Could not remove hero photo.";
+    }
   });
 
   // Product form image upload
@@ -872,7 +858,7 @@ function setupEvents() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await DCWImageStore.compressFile(file);
+      const dataUrl = await DCWImageStore.compressFile(file, 720, 0.72);
       state.pendingFormImage = dataUrl;
       state.pendingRemoveImage = false;
       updateProductImagePreview(dataUrl);
@@ -891,9 +877,10 @@ function setupEvents() {
 
   document.getElementById("product-reset-form-btn")?.addEventListener("click", resetProductForm);
 
-  // Save product (add or edit)
+  // Save product to Firestore
   document.getElementById("admin-product-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const status = document.getElementById("product-admin-status");
     const existingId = document.getElementById("p-id").value.trim();
     const category = document.getElementById("p-category").value;
     const name = document.getElementById("p-name").value.trim();
@@ -915,32 +902,30 @@ function setupEvents() {
       art: existing?.art || "",
     };
 
-    const nextList = existing
-      ? state.products.map((p) => (p.id === existingId ? updatedProduct : p))
-      : [...state.products, updatedProduct];
-
-    DCWStore.saveProducts(nextList);
-    state.products = nextList;
-
-    if (state.pendingFormImage) {
-      await DCWImageStore.save(id, state.pendingFormImage);
-      state.images[id] = state.pendingFormImage;
-    } else if (state.pendingRemoveImage) {
-      await DCWImageStore.remove(id);
-      delete state.images[id];
+    if (status) status.textContent = "Saving to cloud...";
+    try {
+      await DCWStore.saveProduct(updatedProduct);
+      if (state.pendingFormImage) {
+        await DCWImageStore.save(id, state.pendingFormImage);
+        state.images[id] = state.pendingFormImage;
+      } else if (state.pendingRemoveImage) {
+        await DCWImageStore.remove(id);
+        delete state.images[id];
+      }
+      state.pendingFormImage = null;
+      state.pendingRemoveImage = false;
+      await refreshAdminData();
+      updateCatalogCounts();
+      renderProducts(state.currentFilter);
+      renderChecklist();
+      resetProductForm();
+      if (status) status.textContent = `Saved "${name}" live to Firestore!`;
+    } catch {
+      if (status) status.textContent = "Save failed. Make sure Firestore Rules are published.";
     }
-
-    state.pendingFormImage = null;
-    state.pendingRemoveImage = false;
-    updateCatalogCounts();
-    renderProducts(state.currentFilter);
-    renderChecklist();
-    refreshAdminData();
-    resetProductForm();
-    document.getElementById("product-admin-status").textContent = `Saved "${name}" successfully!`;
   });
 
-  // Admin product list actions (quick photo upload, edit, delete)
+  // Quick photo upload / edit / delete
   const productListEl = document.getElementById("admin-product-list");
   productListEl?.addEventListener("change", async (e) => {
     const input = e.target;
@@ -948,15 +933,17 @@ function setupEvents() {
     const pid = input.getAttribute("data-quick-photo-id");
     const file = input.files?.[0];
     if (!pid || !file) return;
+    const status = document.getElementById("product-admin-status");
+    if (status) status.textContent = "Uploading product photo...";
     try {
-      const dataUrl = await DCWImageStore.compressFile(file);
+      const dataUrl = await DCWImageStore.compressFile(file, 720, 0.72);
       await DCWImageStore.save(pid, dataUrl);
       state.images[pid] = dataUrl;
       renderProducts(state.currentFilter);
-      refreshAdminData();
-      document.getElementById("product-admin-status").textContent = "Product photo updated!";
+      await refreshAdminData();
+      if (status) status.textContent = "Product photo uploaded & live for everyone!";
     } catch {
-      document.getElementById("product-admin-status").textContent = "Could not upload image.";
+      if (status) status.textContent = "Upload failed. Check Firestore rules.";
     }
   });
 
@@ -970,31 +957,29 @@ function setupEvents() {
     if (delBtn) {
       const pid = delBtn.getAttribute("data-delete-product");
       const target = state.products.find((p) => p.id === pid);
-      if (!target) return;
-      if (!window.confirm(`Delete "${target.name}"?`)) return;
-      state.products = state.products.filter((p) => p.id !== pid);
-      DCWStore.saveProducts(state.products);
+      if (!target || !window.confirm(`Delete "${target.name}"?`)) return;
+      await DCWStore.deleteProduct(pid);
       await DCWImageStore.remove(pid);
       delete state.images[pid];
       state.selectedIds.delete(pid);
+      await refreshAdminData();
       updateCatalogCounts();
       renderProducts(state.currentFilter);
       renderChecklist();
-      refreshAdminData();
     }
   });
 
-  document.getElementById("restore-defaults-btn")?.addEventListener("click", () => {
-    if (!window.confirm("Restore default 9 products? (Uploaded photos remain linked by product ID.)")) return;
-    state.products = DCWStore.resetProducts();
+  document.getElementById("restore-defaults-btn")?.addEventListener("click", async () => {
+    if (!window.confirm("Save/restore the default 9 products into Firestore?")) return;
+    await DCWStore.seedDefaultProducts();
+    await refreshAdminData();
     updateCatalogCounts();
     renderProducts(state.currentFilter);
     renderChecklist();
-    refreshAdminData();
     resetProductForm();
   });
 
-  // Admin quotations actions
+  // Admin quotations
   document.getElementById("admin-quotes-list")?.addEventListener("click", async (e) => {
     const saveBtn = e.target.closest("[data-save-quote]");
     const emailBtn = e.target.closest("[data-email-quote]");
@@ -1003,8 +988,8 @@ function setupEvents() {
     if (delBtn) {
       const qid = delBtn.getAttribute("data-delete-quote");
       if (!window.confirm(`Delete quotation ${qid}?`)) return;
-      DCWStore.deleteQuotation(qid);
-      refreshAdminData();
+      await DCWStore.deleteQuotation(qid);
+      await refreshAdminData();
       return;
     }
 
@@ -1015,13 +1000,13 @@ function setupEvents() {
     const status = document.querySelector(`[data-q-status="${qid}"]`)?.value || "Reviewed";
     const reply = document.querySelector(`[data-q-reply="${qid}"]`)?.value.trim() || "";
 
-    const updated = DCWStore.updateQuotation(qid, { quotedTotal: total, status, adminReply: reply });
+    const updated = await DCWStore.updateQuotation(qid, { quotedTotal: total, status, adminReply: reply });
     if (saveBtn) {
-      refreshAdminData();
+      await refreshAdminData();
       return;
     }
     if (emailBtn && updated) {
-      DCWStore.updateQuotation(qid, { status: "Sent" });
+      await DCWStore.updateQuotation(qid, { status: "Sent" });
       const subject = `Quotation ${updated.id} from ${state.config.businessName}`;
       const bodyLines = [
         `Hello ${updated.name || "Customer"},`,
@@ -1044,7 +1029,7 @@ function setupEvents() {
         message: body,
       });
 
-      refreshAdminData();
+      await refreshAdminData();
       if (!(fsRes.used && fsRes.ok)) {
         window.location.href = buildMailtoUrl(updated.email, subject, body);
       }
@@ -1052,57 +1037,64 @@ function setupEvents() {
   });
 
   // Admin settings save
-  document.getElementById("admin-settings-form")?.addEventListener("submit", (e) => {
+  document.getElementById("admin-settings-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    DCWStore.saveConfig({
-      businessName: document.getElementById("s-business-name").value.trim(),
-      tamilName: document.getElementById("s-tamil-name").value.trim(),
-      phoneDisplay: document.getElementById("s-phone").value.trim(),
-      whatsappNumber: document.getElementById("s-wa-num").value.replace(/\D/g, ""),
-      whatsappDisplay: document.getElementById("s-wa-display").value.trim(),
-      businessEmail: document.getElementById("s-email").value.trim(),
-      shortLocation: document.getElementById("s-short-loc").value.trim(),
-      fullLocation: document.getElementById("s-full-loc").value.trim(),
-      hours: document.getElementById("s-hours").value.trim(),
-    });
-    DCWStore.saveEmailSettings({
-      formspreeEndpoint: document.getElementById("s-formspree").value.trim(),
-    });
-    applyBusinessConfig();
-    document.getElementById("settings-status").textContent = "Business & email settings saved!";
+    const status = document.getElementById("settings-status");
+    if (status) status.textContent = "Saving settings...";
+    try {
+      state.config = await DCWStore.saveConfig({
+        businessName: document.getElementById("s-business-name").value.trim(),
+        tamilName: document.getElementById("s-tamil-name").value.trim(),
+        phoneDisplay: document.getElementById("s-phone").value.trim(),
+        whatsappNumber: document.getElementById("s-wa-num").value.replace(/\D/g, ""),
+        whatsappDisplay: document.getElementById("s-wa-display").value.trim(),
+        businessEmail: document.getElementById("s-email").value.trim(),
+        shortLocation: document.getElementById("s-short-loc").value.trim(),
+        fullLocation: document.getElementById("s-full-loc").value.trim(),
+        hours: document.getElementById("s-hours").value.trim(),
+        formspreeEndpoint: document.getElementById("s-formspree").value.trim(),
+      });
+      applyBusinessConfig();
+      if (status) status.textContent = "Business & email settings saved live!";
+    } catch {
+      if (status) status.textContent = "Save failed. Check Firestore rules.";
+    }
   });
-
-}
-
-async function syncServerAdminSession() {
-  try {
-    const resp = await fetch("/api/auth/session");
-    if (!resp.ok) return;
-    const data = await resp.json();
-    if (data.ok && data.role === "admin") {
-      DCWStore.setAdminSession(data.email);
-    } else if (DCWStore.getSession()?.role === "admin") {
-      DCWStore.logout();
-    }
-  } catch {
-    // Opened without node server.js — ignore
-    if (DCWStore.getSession()?.role === "admin") {
-      DCWStore.logout();
-    }
-  }
 }
 
 async function init() {
-  await syncServerAdminSession();
-  state.images = await DCWImageStore.getAll();
+  DCWStore.init();
   applyBusinessConfig();
-  renderHeroImage();
   updateCatalogCounts();
   renderProducts("all");
   renderChecklist();
   updateAuthUI();
   resetProductForm();
   setupEvents();
+
+  DCWStore.onAuthChange((session) => {
+    state.session = session;
+    updateAuthUI();
+  });
+
+  // Load live data from Cloud Firestore
+  try {
+    const [cfg, products, images] = await Promise.all([
+      DCWStore.fetchConfig(),
+      DCWStore.fetchProducts(),
+      DCWImageStore.getAll(),
+    ]);
+    state.config = cfg;
+    state.products = products;
+    state.images = images;
+    applyBusinessConfig();
+    renderHeroImage();
+    updateCatalogCounts();
+    renderProducts(state.currentFilter);
+    renderChecklist();
+  } catch {
+    // fallback cached/default data already rendered
+  }
 }
 
 init();

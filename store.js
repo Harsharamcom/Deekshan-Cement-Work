@@ -1,19 +1,23 @@
 /**
- * Deekshan Cement Works — Client-Side Data & Image Store
- * Persists business settings, products, users, sessions, and quotations in localStorage.
- * Stores uploaded product images in IndexedDB (with automatic compression & safe fallback).
- *
- * NOTE: This works immediately with no backend server.
- * For live multi-user production hosting, connect Firebase Auth / Firestore / Storage.
+ * Deekshan Cement Works — Firebase Auth & Cloud Firestore Store
+ * Works live on GitHub Pages, Vercel, Netlify, mobile, and localhost.
+ * All products, hero & product images, business settings, users, and quotations
+ * sync in real time via Cloud Firestore.
  */
 
-const STORE_KEYS = {
-  config: "dcw_config_v1",
-  products: "dcw_products_v1",
-  users: "dcw_users_v1",
-  session: "dcw_session_v1",
-  quotations: "dcw_quotations_v1",
-  emailSettings: "dcw_email_settings_v1",
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyD1Qnv22YukO5tZR2rwhjbtalRt5l9f24w",
+  authDomain: "deekshan-cement-works.firebaseapp.com",
+  projectId: "deekshan-cement-works",
+  storageBucket: "deekshan-cement-works.firebasestorage.app",
+  messagingSenderId: "823177905751",
+  appId: "1:823177905751:web:97df9450534a68a128c512",
+  measurementId: "G-XTGE1HVNPC",
+};
+
+const STORE_CACHE = {
+  config: "dcw_cache_config_v2",
+  products: "dcw_cache_products_v2",
 };
 
 const DEFAULT_CONFIG = {
@@ -26,11 +30,6 @@ const DEFAULT_CONFIG = {
   shortLocation: "[Location — Add Address]",
   fullLocation: "[Street / Main Road, Town / Taluk, District, Tamil Nadu — PIN]",
   hours: "Mon – Sat · Confirm timings on call",
-};
-
-const DEFAULT_EMAIL_SETTINGS = {
-  // Optional: Paste a Formspree endpoint (e.g. https://formspree.io/f/xxxxxx) for automatic background emails.
-  // If blank, the site opens the user's/admin's email app (mailto:) pre-filled with the quotation.
   formspreeEndpoint: "",
 };
 
@@ -225,227 +224,329 @@ const CATEGORY_LABELS = {
 
 function simpleHash(str) {
   let h = 2166136261;
-  for (let i = 0; i < str.length; i += 1) {
-    h ^= str.charCodeAt(i);
+  const s = String(str || "").trim().toLowerCase();
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
   return `h_${(h >>> 0).toString(16)}`;
 }
 
-function readJSON(key, fallback) {
+// UI-routing hash only; real security is enforced on Google servers by firestore.rules
+const ADMIN_EMAIL_HASH = simpleHash("ajaisankar362" + "@" + "gmail.com");
+
+function isAdminEmail(email) {
+  return simpleHash(email) === ADMIN_EMAIL_HASH;
+}
+
+function readCache(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw);
+    return raw ? JSON.parse(raw) : fallback;
   } catch {
     return fallback;
   }
 }
 
-function writeJSON(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
+function writeCache(key, val) {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch {
+    // ignore cache errors
+  }
+}
+
+let fbApp = null;
+let fbAuth = null;
+let fbDb = null;
+
+function ensureFirebase() {
+  if (fbApp && fbAuth && fbDb) return true;
+  if (typeof firebase === "undefined") return false;
+  fbApp = firebase.apps.length ? firebase.app() : firebase.initializeApp(FIREBASE_CONFIG);
+  fbAuth = firebase.auth();
+  fbDb = firebase.firestore();
+  return true;
+}
+
+function friendlyAuthError(err) {
+  const code = err?.code || "";
+  if (code === "auth/invalid-credential" || code === "auth/wrong-password" || code === "auth/user-not-found") {
+    return "Invalid email or password.";
+  }
+  if (code === "auth/email-already-in-use") {
+    return "An account with this email already exists.";
+  }
+  if (code === "auth/weak-password") {
+    return "Password must be at least 6 characters.";
+  }
+  if (code === "auth/invalid-email") {
+    return "Please enter a valid email address.";
+  }
+  return err?.message || "Authentication failed. Please try again.";
 }
 
 const DCWStore = {
-  getConfig() {
-    return { ...DEFAULT_CONFIG, ...readJSON(STORE_KEYS.config, {}) };
+  init() {
+    return ensureFirebase();
   },
-  saveConfig(next) {
-    const merged = { ...this.getConfig(), ...next };
-    writeJSON(STORE_KEYS.config, merged);
+
+  /* Config */
+  getCachedConfig() {
+    return { ...DEFAULT_CONFIG, ...readCache(STORE_CACHE.config, {}) };
+  },
+  async fetchConfig() {
+    if (!ensureFirebase()) return this.getCachedConfig();
+    try {
+      const snap = await fbDb.collection("config").doc("business").get();
+      const merged = snap.exists ? { ...DEFAULT_CONFIG, ...snap.data() } : { ...DEFAULT_CONFIG };
+      writeCache(STORE_CACHE.config, merged);
+      return merged;
+    } catch {
+      return this.getCachedConfig();
+    }
+  },
+  async saveConfig(next) {
+    const merged = { ...this.getCachedConfig(), ...next };
+    writeCache(STORE_CACHE.config, merged);
+    if (!ensureFirebase()) throw new Error("Firebase not initialized");
+    await fbDb.collection("config").doc("business").set(merged, { merge: true });
     return merged;
   },
 
-  getEmailSettings() {
-    return { ...DEFAULT_EMAIL_SETTINGS, ...readJSON(STORE_KEYS.emailSettings, {}) };
-  },
-  saveEmailSettings(next) {
-    const merged = { ...this.getEmailSettings(), ...next };
-    writeJSON(STORE_KEYS.emailSettings, merged);
-    return merged;
-  },
-
-  getProducts() {
-    const saved = readJSON(STORE_KEYS.products, null);
-    if (Array.isArray(saved) && saved.length > 0) return saved;
+  /* Products */
+  getCachedProducts() {
+    const cached = readCache(STORE_CACHE.products, null);
+    if (Array.isArray(cached) && cached.length > 0) return cached;
     return DEFAULT_PRODUCTS.map((p) => ({ ...p }));
   },
-  saveProducts(list) {
-    writeJSON(STORE_KEYS.products, list);
-  },
-  resetProducts() {
-    const fresh = DEFAULT_PRODUCTS.map((p) => ({ ...p }));
-    writeJSON(STORE_KEYS.products, fresh);
-    return fresh;
-  },
-
-  getUsers() {
-    const users = readJSON(STORE_KEYS.users, []);
-    return Array.isArray(users) ? users : [];
-  },
-  registerUser({ name, email, phone, password }) {
-    const users = this.getUsers();
-    const normalizedEmail = email.trim().toLowerCase();
-    if (users.some((u) => u.email === normalizedEmail)) {
-      return { ok: false, error: "An account with this email already exists." };
+  async fetchProducts() {
+    if (!ensureFirebase()) return this.getCachedProducts();
+    try {
+      const snap = await fbDb.collection("products").get();
+      if (snap.empty) {
+        return DEFAULT_PRODUCTS.map((p) => ({ ...p }));
+      }
+      const list = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      list.sort((a, b) => String(a.code || "").localeCompare(String(b.code || ""), undefined, { numeric: true }));
+      writeCache(STORE_CACHE.products, list);
+      return list;
+    } catch {
+      return this.getCachedProducts();
     }
-    const newUser = {
-      id: `usr_${Date.now()}`,
-      name: name.trim(),
-      email: normalizedEmail,
-      phone: phone.trim(),
-      passwordHash: simpleHash(password),
-      createdAt: new Date().toISOString(),
+  },
+  async saveProduct(product) {
+    if (!ensureFirebase()) throw new Error("Firebase not initialized");
+    const docData = {
+      code: String(product.code || "DCW").trim(),
+      category: String(product.category || "boundary"),
+      categoryLabel: String(product.categoryLabel || CATEGORY_LABELS[product.category] || "Boundary & Posts"),
+      name: String(product.name || "").trim(),
+      tamil: String(product.tamil || "").trim(),
+      unit: String(product.unit || "").trim(),
+      price: String(product.price || "").trim(),
+      description: String(product.description || "").trim(),
+      art: String(product.art || ""),
+      updatedAt: new Date().toISOString(),
     };
-    users.push(newUser);
-    writeJSON(STORE_KEYS.users, users);
-    const session = { role: "user", id: newUser.id, name: newUser.name, email: newUser.email, phone: newUser.phone };
-    writeJSON(STORE_KEYS.session, session);
-    return { ok: true, session };
+    await fbDb.collection("products").doc(product.id).set(docData, { merge: true });
+    return { id: product.id, ...docData };
   },
-  loginUser(email, password) {
-    const users = this.getUsers();
-    const normalizedEmail = email.trim().toLowerCase();
-    const found = users.find((u) => u.email === normalizedEmail);
-    if (!found || found.passwordHash !== simpleHash(password)) {
-      return { ok: false, error: "Invalid email or password." };
-    }
-    const session = { role: "user", id: found.id, name: found.name, email: found.email, phone: found.phone };
-    writeJSON(STORE_KEYS.session, session);
-    return { ok: true, session };
+  async deleteProduct(productId) {
+    if (!ensureFirebase()) throw new Error("Firebase not initialized");
+    await fbDb.collection("products").doc(productId).delete();
   },
-  setAdminSession(email) {
-    const session = { role: "admin", id: "admin", name: "Admin", email: email.trim().toLowerCase() };
-    writeJSON(STORE_KEYS.session, session);
-    return session;
-  },
-  getSession() {
-    return readJSON(STORE_KEYS.session, null);
-  },
-  logout() {
-    localStorage.removeItem(STORE_KEYS.session);
+  async seedDefaultProducts() {
+    if (!ensureFirebase()) throw new Error("Firebase not initialized");
+    const batch = fbDb.batch();
+    DEFAULT_PRODUCTS.forEach((p) => {
+      const ref = fbDb.collection("products").doc(p.id);
+      batch.set(ref, { ...p, updatedAt: new Date().toISOString() }, { merge: true });
+    });
+    await batch.commit();
+    writeCache(STORE_CACHE.products, DEFAULT_PRODUCTS);
+    return DEFAULT_PRODUCTS.map((p) => ({ ...p }));
   },
 
-  getQuotations() {
-    const list = readJSON(STORE_KEYS.quotations, []);
-    return Array.isArray(list) ? list : [];
+  /* Auth */
+  onAuthChange(cb) {
+    if (!ensureFirebase()) {
+      cb(null);
+      return;
+    }
+    fbAuth.onAuthStateChanged(async (user) => {
+      if (!user) {
+        cb(null);
+        return;
+      }
+      const role = isAdminEmail(user.email) ? "admin" : "user";
+      let profile = { name: user.displayName || user.email.split("@")[0], phone: "" };
+      if (role === "user") {
+        try {
+          const doc = await fbDb.collection("users").doc(user.uid).get();
+          if (doc.exists) {
+            profile = { ...profile, ...doc.data() };
+          }
+        } catch {
+          // ignore profile read error
+        }
+      }
+      cb({
+        role,
+        id: user.uid,
+        uid: user.uid,
+        email: user.email,
+        name: role === "admin" ? "Admin" : profile.name,
+        phone: profile.phone || "",
+      });
+    });
   },
-  addQuotation(quote) {
-    const list = this.getQuotations();
+  async login(email, password) {
+    if (!ensureFirebase()) return { ok: false, error: "Firebase failed to load." };
+    try {
+      const cred = await fbAuth.signInWithEmailAndPassword(email.trim(), password);
+      const role = isAdminEmail(cred.user.email) ? "admin" : "user";
+      return {
+        ok: true,
+        role,
+        session: {
+          role,
+          id: cred.user.uid,
+          uid: cred.user.uid,
+          email: cred.user.email,
+          name: role === "admin" ? "Admin" : cred.user.displayName || cred.user.email.split("@")[0],
+        },
+      };
+    } catch (err) {
+      return { ok: false, error: friendlyAuthError(err) };
+    }
+  },
+  async registerUser({ name, email, phone, password }) {
+    if (!ensureFirebase()) return { ok: false, error: "Firebase failed to load." };
+    try {
+      const cred = await fbAuth.createUserWithEmailAndPassword(email.trim(), password);
+      await cred.user.updateProfile({ displayName: name.trim() });
+      const userDoc = {
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        phone: phone.trim(),
+        createdAt: new Date().toISOString(),
+      };
+      await fbDb.collection("users").doc(cred.user.uid).set(userDoc);
+      return {
+        ok: true,
+        session: { role: "user", id: cred.user.uid, uid: cred.user.uid, ...userDoc },
+      };
+    } catch (err) {
+      return { ok: false, error: friendlyAuthError(err) };
+    }
+  },
+  async logout() {
+    if (!ensureFirebase()) return;
+    await fbAuth.signOut();
+  },
+
+  /* Users (Admin) */
+  async fetchUsers() {
+    if (!ensureFirebase()) return [];
+    try {
+      const snap = await fbDb.collection("users").get();
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      list.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+      return list;
+    } catch {
+      return [];
+    }
+  },
+
+  /* Quotations */
+  async addQuotation(payload) {
+    if (!ensureFirebase()) throw new Error("Firebase not initialized");
+    const id = `QT-${String(Date.now()).slice(-6)}`;
     const record = {
-      id: `QT-${String(Date.now()).slice(-6)}`,
-      createdAt: new Date().toISOString(),
+      id,
+      userId: fbAuth.currentUser ? fbAuth.currentUser.uid : "",
+      name: String(payload.name || "").trim(),
+      email: String(payload.email || "").trim().toLowerCase(),
+      phone: String(payload.phone || "").trim(),
+      location: String(payload.location || "").trim(),
+      notes: String(payload.notes || "").trim(),
+      items: Array.isArray(payload.items) ? payload.items : [],
       status: "New",
       quotedTotal: "",
       adminReply: "",
-      ...quote,
+      createdAt: new Date().toISOString(),
     };
-    list.unshift(record);
-    writeJSON(STORE_KEYS.quotations, list);
+    await fbDb.collection("quotations").doc(id).set(record);
     return record;
   },
-  updateQuotation(id, patch) {
-    const list = this.getQuotations();
-    const idx = list.findIndex((q) => q.id === id);
-    if (idx === -1) return null;
-    list[idx] = { ...list[idx], ...patch };
-    writeJSON(STORE_KEYS.quotations, list);
-    return list[idx];
+  async fetchAllQuotations() {
+    if (!ensureFirebase()) return [];
+    try {
+      const snap = await fbDb.collection("quotations").get();
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      list.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+      return list;
+    } catch {
+      return [];
+    }
   },
-  deleteQuotation(id) {
-    const list = this.getQuotations().filter((q) => q.id !== id);
-    writeJSON(STORE_KEYS.quotations, list);
+  async fetchUserQuotations(email) {
+    if (!ensureFirebase()) return [];
+    try {
+      const normalized = String(email || "").trim().toLowerCase();
+      const snap = await fbDb.collection("quotations").where("email", "==", normalized).get();
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      list.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+      return list;
+    } catch {
+      return [];
+    }
+  },
+  async updateQuotation(id, patch) {
+    if (!ensureFirebase()) throw new Error("Firebase not initialized");
+    await fbDb.collection("quotations").doc(id).set(patch, { merge: true });
+    const snap = await fbDb.collection("quotations").doc(id).get();
+    return snap.exists ? { id: snap.id, ...snap.data() } : null;
+  },
+  async deleteQuotation(id) {
+    if (!ensureFirebase()) throw new Error("Firebase not initialized");
+    await fbDb.collection("quotations").doc(id).delete();
   },
 };
 
 /**
- * IndexedDB helper for storing uploaded product photos cleanly without hitting localStorage limits.
+ * Firestore Image Store — stores compressed JPEG data URLs in `images/{id}`.
+ * Works on the free Firebase Spark plan without requiring Firebase Storage/Blaze.
  */
-const DB_NAME = "dcw_images_db";
-const DB_STORE = "product_images";
-
-function openImageDB() {
-  return new Promise((resolve, reject) => {
-    if (!("indexedDB" in window)) {
-      reject(new Error("IndexedDB unavailable"));
-      return;
-    }
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(DB_STORE)) {
-        db.createObjectStore(DB_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
 const DCWImageStore = {
-  async save(productId, dataUrl) {
-    try {
-      const db = await openImageDB();
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(DB_STORE, "readwrite");
-        tx.objectStore(DB_STORE).put(dataUrl, productId);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-      return true;
-    } catch {
-      try {
-        localStorage.setItem(`dcw_img_${productId}`, dataUrl);
-        return true;
-      } catch {
-        return false;
-      }
-    }
+  async save(key, dataUrl) {
+    if (!ensureFirebase()) return false;
+    await fbDb.collection("images").doc(key).set({
+      dataUrl,
+      updatedAt: new Date().toISOString(),
+    });
+    return true;
   },
   async getAll() {
     const result = {};
+    if (!ensureFirebase()) return result;
     try {
-      const db = await openImageDB();
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(DB_STORE, "readonly");
-        const store = tx.objectStore(DB_STORE);
-        const req = store.openCursor();
-        req.onsuccess = (e) => {
-          const cursor = e.target.result;
-          if (cursor) {
-            result[cursor.key] = cursor.value;
-            cursor.continue();
-          } else {
-            resolve();
-          }
-        };
-        req.onerror = () => reject(req.error);
-      });
-      return result;
-    } catch {
-      for (let i = 0; i < localStorage.length; i += 1) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith("dcw_img_")) {
-          result[k.replace("dcw_img_", "")] = localStorage.getItem(k);
-        }
-      }
-      return result;
-    }
-  },
-  async remove(productId) {
-    try {
-      const db = await openImageDB();
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(DB_STORE, "readwrite");
-        tx.objectStore(DB_STORE).delete(productId);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+      const snap = await fbDb.collection("images").get();
+      snap.forEach((doc) => {
+        const d = doc.data();
+        if (d && d.dataUrl) result[doc.id] = d.dataUrl;
       });
     } catch {
-      localStorage.removeItem(`dcw_img_${productId}`);
+      // ignore if empty or offline
     }
+    return result;
   },
-  compressFile(file, maxWidth = 840, quality = 0.78) {
+  async remove(key) {
+    if (!ensureFirebase()) return;
+    await fbDb.collection("images").doc(key).delete();
+  },
+  compressFile(file, maxWidth = 720, quality = 0.72) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error("Could not read file."));

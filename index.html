@@ -621,9 +621,9 @@
             </form>
 
             <div class="admin-card">
-              <h3>Admin Authentication (.env)</h3>
-              <p class="muted-text">Admin login credentials are read securely on the server from your <code>.env</code> file (<code>ADMIN_EMAIL</code> and <code>ADMIN_PASSWORD</code>) and are never exposed on the public website.</p>
-              <p class="muted-text">To change the admin email or password, edit <code>.env</code> and restart the server (<code>node server.js</code>).</p>
+              <h3>Admin Authentication</h3>
+              <p class="muted-text">Admin authentication is secured by <strong>Firebase Authentication</strong> and <strong>Cloud Firestore Security Rules</strong>.</p>
+              <p class="muted-text">To change your Admin password, reset it in Firebase Console → Authentication → Users.</p>
             </div>
           </div>
         </div>
@@ -672,7 +672,7 @@
         </label>
         <label class="field">
           <span>Password</span>
-          <input type="password" id="ur-password" required minlength="4" placeholder="Minimum 4 characters" />
+          <input type="password" id="ur-password" required minlength="6" placeholder="Minimum 6 characters" />
         </label>
         <button type="submit" class="btn btn-accent">Create Account</button>
         <p class="form-status is-error" id="ur-status"></p>
@@ -715,6 +715,9 @@
     </div>
   </footer>
 
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="store.js"></script>
   <script src="app.js"></script>
 </body>
