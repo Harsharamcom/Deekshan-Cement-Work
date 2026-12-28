@@ -2,7 +2,7 @@
  * Deekshan Cement Works — Storefront, Firebase Auth, User Portal & Admin Dashboard
  */
 
-const HERO_IMAGE_KEY = "__hero_image__";
+const HERO_IMAGE_KEY = "hero_banner";
 
 const state = {
   config: DCWStore.getCachedConfig(),
