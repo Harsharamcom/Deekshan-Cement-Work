@@ -1084,18 +1084,29 @@ async function init() {
   DCWStore.init();
   applyBusinessConfig();
   updateCatalogCounts();
-  renderProducts("all");
-  renderChecklist();
   updateAuthUI();
   resetProductForm();
   setupEvents();
+
+  // 1. Show cached images instantly on refresh (no waiting for Firestore download)
+  try {
+    const cachedImages = await DCWImageStore.getCachedAll();
+    if (Object.keys(cachedImages).length > 0) {
+      state.images = cachedImages;
+    }
+  } catch {
+    // ignore cache read error
+  }
+  renderHeroImage();
+  renderProducts("all");
+  renderChecklist();
 
   DCWStore.onAuthChange((session) => {
     state.session = session;
     updateAuthUI();
   });
 
-  // Load live data from Cloud Firestore
+  // 2. Refresh latest live data from Cloud Firestore in the background
   try {
     const [cfg, products, images] = await Promise.all([
       DCWStore.fetchConfig(),

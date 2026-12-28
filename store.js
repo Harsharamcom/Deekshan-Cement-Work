@@ -516,16 +516,107 @@ const DCWStore = {
 };
 
 /**
- * Firestore Image Store — stores compressed JPEG data URLs in `images/{id}`.
- * Works on the free Firebase Spark plan without requiring Firebase Storage/Blaze.
+ * Firestore Image Store with instant IndexedDB local cache (stale-while-revalidate).
+ * Cached photos display immediately on refresh while Firestore syncs updates in the background.
  */
+const IMG_CACHE_DB = "dcw_img_cache_v1";
+const IMG_CACHE_STORE = "images";
+
+function openImgCacheDB() {
+  return new Promise((resolve, reject) => {
+    if (!("indexedDB" in window)) {
+      reject(new Error("IndexedDB unavailable"));
+      return;
+    }
+    const req = indexedDB.open(IMG_CACHE_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IMG_CACHE_STORE)) {
+        db.createObjectStore(IMG_CACHE_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function cachePutImage(key, dataUrl) {
+  try {
+    const db = await openImgCacheDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IMG_CACHE_STORE, "readwrite");
+      tx.objectStore(IMG_CACHE_STORE).put(dataUrl, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore cache errors
+  }
+}
+
+async function cacheDeleteImage(key) {
+  try {
+    const db = await openImgCacheDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IMG_CACHE_STORE, "readwrite");
+      tx.objectStore(IMG_CACHE_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore cache errors
+  }
+}
+
+async function cacheReplaceAllImages(map) {
+  try {
+    const db = await openImgCacheDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IMG_CACHE_STORE, "readwrite");
+      const store = tx.objectStore(IMG_CACHE_STORE);
+      store.clear();
+      Object.entries(map).forEach(([k, v]) => {
+        if (v) store.put(v, k);
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore cache errors
+  }
+}
+
 const DCWImageStore = {
+  async getCachedAll() {
+    const result = {};
+    try {
+      const db = await openImgCacheDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IMG_CACHE_STORE, "readonly");
+        const req = tx.objectStore(IMG_CACHE_STORE).openCursor();
+        req.onsuccess = (e) => {
+          const cursor = e.target.result;
+          if (cursor) {
+            result[cursor.key] = cursor.value;
+            cursor.continue();
+          } else {
+            resolve();
+          }
+        };
+        req.onerror = () => reject(req.error);
+      });
+    } catch {
+      // ignore cache errors
+    }
+    return result;
+  },
   async save(key, dataUrl) {
     if (!ensureFirebase()) return false;
     await fbDb.collection("images").doc(key).set({
       dataUrl,
       updatedAt: new Date().toISOString(),
     });
+    await cachePutImage(key, dataUrl);
     return true;
   },
   async getAll() {
@@ -537,14 +628,16 @@ const DCWImageStore = {
         const d = doc.data();
         if (d && d.dataUrl) result[doc.id] = d.dataUrl;
       });
+      await cacheReplaceAllImages(result);
     } catch {
-      // ignore if empty or offline
+      return this.getCachedAll();
     }
     return result;
   },
   async remove(key) {
     if (!ensureFirebase()) return;
     await fbDb.collection("images").doc(key).delete();
+    await cacheDeleteImage(key);
   },
   compressFile(file, maxWidth = 720, quality = 0.72) {
     return new Promise((resolve, reject) => {
