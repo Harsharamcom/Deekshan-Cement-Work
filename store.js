@@ -465,7 +465,7 @@ const DCWStore = {
     const id = `QT-${String(Date.now()).slice(-6)}`;
     const record = {
       id,
-      userId: fbAuth.currentUser ? fbAuth.currentUser.uid : "",
+      userId: fbAuth.currentUser ? fbAuth.currentUser.uid : null,
       name: String(payload.name || "").trim(),
       email: String(payload.email || "").trim().toLowerCase(),
       phone: String(payload.phone || "").trim(),
@@ -554,13 +554,31 @@ const DCWImageStore = {
         const img = new Image();
         img.onerror = () => reject(new Error("Invalid image file."));
         img.onload = () => {
-          const scale = Math.min(1, maxWidth / img.width);
+          let w = img.width;
+          let h = img.height;
+          if (w > maxWidth) {
+            const scale = maxWidth / w;
+            w = Math.round(w * scale);
+            h = Math.round(h * scale);
+          }
+          let q = quality;
+          let dataUrl = "";
           const canvas = document.createElement("canvas");
-          canvas.width = Math.round(img.width * scale);
-          canvas.height = Math.round(img.height * scale);
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL("image/jpeg", quality));
+          // Ensure final base64 string stays comfortably under Firestore 900KB limit
+          for (let attempt = 0; attempt < 5; attempt += 1) {
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            dataUrl = canvas.toDataURL("image/jpeg", q);
+            if (dataUrl.length <= 750000) break;
+            w = Math.round(w * 0.8);
+            h = Math.round(h * 0.8);
+            q = Math.max(0.45, q - 0.1);
+          }
+          resolve(dataUrl);
         };
         img.src = String(reader.result);
       };

@@ -613,6 +613,14 @@ function fallbackCopy(text) {
   document.body.removeChild(area);
 }
 
+function formatFirebaseError(err, fallback) {
+  const code = err?.code || "";
+  if (code === "permission-denied") {
+    return "Permission denied — paste & publish firestore.rules in Firebase Console → Firestore Database → Rules.";
+  }
+  return err?.message ? `${fallback} (${code || err.message})` : fallback;
+}
+
 /* Events */
 function setupEvents() {
   document.querySelectorAll(".filter-btn").forEach((btn) => {
@@ -835,8 +843,8 @@ function setupEvents() {
       state.images[HERO_IMAGE_KEY] = dataUrl;
       renderHeroImage();
       if (status) status.textContent = "Hero photo saved live for all visitors!";
-    } catch {
-      if (status) status.textContent = "Upload failed. Check Firestore rules & image size.";
+    } catch (err) {
+      if (status) status.textContent = formatFirebaseError(err, "Upload failed.");
     }
     e.target.value = "";
   });
@@ -848,8 +856,8 @@ function setupEvents() {
       delete state.images[HERO_IMAGE_KEY];
       renderHeroImage();
       if (status) status.textContent = "Reverted to default architectural diagram.";
-    } catch {
-      if (status) status.textContent = "Could not remove hero photo.";
+    } catch (err) {
+      if (status) status.textContent = formatFirebaseError(err, "Could not remove hero photo.");
     }
   });
 
@@ -920,8 +928,8 @@ function setupEvents() {
       renderChecklist();
       resetProductForm();
       if (status) status.textContent = `Saved "${name}" live to Firestore!`;
-    } catch {
-      if (status) status.textContent = "Save failed. Make sure Firestore Rules are published.";
+    } catch (err) {
+      if (status) status.textContent = formatFirebaseError(err, "Save failed.");
     }
   });
 
@@ -942,8 +950,8 @@ function setupEvents() {
       renderProducts(state.currentFilter);
       await refreshAdminData();
       if (status) status.textContent = "Product photo uploaded & live for everyone!";
-    } catch {
-      if (status) status.textContent = "Upload failed. Check Firestore rules.";
+    } catch (err) {
+      if (status) status.textContent = formatFirebaseError(err, "Upload failed.");
     }
   });
 
@@ -958,14 +966,20 @@ function setupEvents() {
       const pid = delBtn.getAttribute("data-delete-product");
       const target = state.products.find((p) => p.id === pid);
       if (!target || !window.confirm(`Delete "${target.name}"?`)) return;
-      await DCWStore.deleteProduct(pid);
-      await DCWImageStore.remove(pid);
-      delete state.images[pid];
-      state.selectedIds.delete(pid);
-      await refreshAdminData();
-      updateCatalogCounts();
-      renderProducts(state.currentFilter);
-      renderChecklist();
+      const status = document.getElementById("product-admin-status");
+      try {
+        await DCWStore.deleteProduct(pid);
+        await DCWImageStore.remove(pid);
+        delete state.images[pid];
+        state.selectedIds.delete(pid);
+        await refreshAdminData();
+        updateCatalogCounts();
+        renderProducts(state.currentFilter);
+        renderChecklist();
+        if (status) status.textContent = `Deleted "${target.name}".`;
+      } catch (err) {
+        if (status) status.textContent = formatFirebaseError(err, "Delete failed.");
+      }
     }
   });
 
