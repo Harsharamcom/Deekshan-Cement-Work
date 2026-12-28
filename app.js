@@ -94,11 +94,15 @@ function renderHeroImage() {
       imgEl.src = heroData;
       imgEl.alt = `${state.config.businessName} — Yard & Materials`;
       imgEl.hidden = false;
-      svgEl.hidden = true;
+      imgEl.style.display = "block";
+      svgEl.setAttribute("hidden", "");
+      svgEl.style.display = "none";
     } else {
       imgEl.removeAttribute("src");
       imgEl.hidden = true;
-      svgEl.hidden = false;
+      imgEl.style.display = "none";
+      svgEl.removeAttribute("hidden");
+      svgEl.style.display = "block";
     }
   }
 
